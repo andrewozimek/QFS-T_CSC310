@@ -1,0 +1,16 @@
+# built programs
+/mkfs_qfs
+/list_information
+/read_file
+/write_file
+/delete_file
+/undelete_file
+/check_qfs
+/qfst_fuse
+*.o
+# disk images (the provided sample is kept)
+*.img
+!images/sample.img
+*.zip
+.vscode/
+*.swp
