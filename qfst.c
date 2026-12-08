@@ -319,11 +319,38 @@ int qfst_write_block(qfst *fs, uint16_t b, const uint8_t *buf, uint32_t len)
 int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
                uint32_t *n)
 {
-    (void)fs;
-    (void)e;
-    (void)blocks;
-    (void)n;
-    return -ENOSYS;
+    uint32_t count = qfst_blocks_needed(fs, e->file_size);
+
+    /* Block 0 is reserved, so a file can't use total_blocks blocks. */
+    if (count >= fs->sb.total_blocks)
+        return -EUCLEAN;
+
+    /* At least one slot, so an empty file's array can still be freed. */
+    uint16_t *list = malloc((count ? count : 1) * sizeof(*list));
+    if (list == NULL)
+        return -ENOMEM;
+
+    uint16_t b = e->starting_block;
+    for (uint32_t i = 0; i < count; i++) {
+        /* An early 0xFFFF also fails the range check. */
+        if (b == 0 || b >= fs->sb.total_blocks ||
+            fs->fat[b] == QFST_FAT_FREE) {
+            free(list);
+            return -EUCLEAN;
+        }
+        list[i] = b;
+        b = fs->fat[b];
+    }
+
+    /* A loop never reaches the end marker, so this catches it too. */
+    if (count > 0 && b != QFST_FAT_END) {
+        free(list);
+        return -EUCLEAN;
+    }
+
+    *blocks = list;
+    *n = count;
+    return 0;
 }
 
 /*
