@@ -78,22 +78,40 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    /*
-    ** TODO: format the image (spec, "Operations: Format").
-    **   1. Build the superblock: fs_type, total_blocks = N,
-    **      available_blocks = N - 1 (block 0 is reserved),
-    **      bytes_per_block = B, 255 and 255 directory entries,
-    **      version = QFST_VERSION, fat_blocks = F, reserved bytes 0, and
-    **      the label (memset the struct to 0 first).
-    **   2. Write it at offset 0, then 8,160 zero bytes for the directory.
-    **   3. Write the FAT at offset 8192: F * B zero bytes, except that
-    **      entry 0 is QFST_FAT_RESERVED (0xFFFE, bytes fe ff).
-    **   Don't touch any data block. Close the file and check for errors.
-    */
-    (void)B;
-    (void)F;
-    (void)N;
-    fprintf(stderr, "mkfs_qfs: formatting is not implemented yet\n");
-    fclose(fp);
-    return 1;
+    /* Zero first so the reserved bytes and label padding are 0. */
+    qfst_superblock sb;
+    memset(&sb, 0, sizeof(sb));
+    sb.fs_type = QFST_MAGIC;
+    sb.total_blocks = N;
+    sb.available_blocks = N - 1;            /* block 0 is reserved */
+    sb.bytes_per_block = B;
+    sb.total_direntries = QFST_NUM_ENTRIES;
+    sb.available_direntries = QFST_NUM_ENTRIES;
+    sb.version = QFST_VERSION;
+    sb.fat_blocks = F;
+    memcpy(sb.label, label, strlen(label));
+
+    /* An empty directory is all zeros; so is the FAT except entry 0. */
+    static const uint8_t directory[QFST_NUM_ENTRIES * sizeof(qfst_direntry)];
+    uint16_t *fat = calloc(F, B);
+    if (fat == NULL) {
+        perror("calloc");
+        fclose(fp);
+        return 1;
+    }
+    fat[0] = QFST_FAT_RESERVED;
+
+    /* The three regions are back to back, so one seek is enough. */
+    int failed = fseek(fp, 0, SEEK_SET) != 0 ||
+                 fwrite(&sb, sizeof(sb), 1, fp) != 1 ||
+                 fwrite(directory, sizeof(directory), 1, fp) != 1 ||
+                 fwrite(fat, B, F, fp) != F;
+    free(fat);
+    if (fclose(fp) != 0)
+        failed = 1;
+    if (failed) {
+        fprintf(stderr, "Error: could not write %s\n", argv[1]);
+        return 1;
+    }
+    return 0;
 }
