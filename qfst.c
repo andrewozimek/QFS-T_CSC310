@@ -363,12 +363,39 @@ int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
 long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
                     uint32_t size, uint8_t *buf)
 {
-    (void)fs;
-    (void)e;
-    (void)offset;
-    (void)size;
-    (void)buf;
-    return -ENOSYS;
+    if (offset >= e->file_size)
+        return 0;
+    if (size > e->file_size - offset)
+        size = e->file_size - offset;
+
+    uint16_t *chain;
+    uint32_t n;
+    int rc = qfst_chain(fs, e, &chain, &n);
+    if (rc < 0)
+        return rc;
+
+    uint32_t B = fs->sb.bytes_per_block;
+    uint8_t block[2048];                /* the largest block size */
+    uint32_t done = 0;
+
+    while (done < size) {
+        uint32_t pos = offset + done;
+        uint32_t skip = pos % B;
+        uint32_t len = B - skip;
+        if (len > size - done)
+            len = size - done;
+
+        rc = qfst_read_block(fs, chain[pos / B], block, skip + len);
+        if (rc < 0) {
+            free(chain);
+            return rc;
+        }
+        memcpy(buf + done, block + skip, len);
+        done += len;
+    }
+
+    free(chain);
+    return done;
 }
 
 /*
