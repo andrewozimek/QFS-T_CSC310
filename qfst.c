@@ -415,12 +415,95 @@ long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
 int qfst_add(qfst *fs, const char *name, const uint8_t *data,
              uint32_t size, uint8_t permissions)
 {
-    (void)fs;
-    (void)name;
-    (void)data;
-    (void)size;
-    (void)permissions;
-    return -ENOSYS;
+    // 1. Check everything first, changing nothing. 
+    if (!qfst_name_valid(name))
+        return -EINVAL;
+
+    qfst_direntry e;
+    int rc = qfst_find(fs, name, &e);
+    if (rc >= 0)
+        return -EEXIST;
+    if (rc != -ENOENT)
+        return rc;
+
+    //The first never-used entry, or else the first deleted one. 
+    int slot = -1, deleted = -1;
+    for (int i = 0; i < QFST_NUM_ENTRIES && slot < 0; i++) {
+        rc = qfst_read_entry(fs, i, &e);
+        if (rc < 0)
+            return rc;
+        unsigned char first = (unsigned char)e.filename[0];
+        if (first == QFST_ENTRY_UNUSED)
+            slot = i;
+        else if (first == QFST_ENTRY_DELETED && deleted < 0)
+            deleted = i;
+    }
+    if (slot < 0)
+        slot = deleted;
+    if (slot < 0)
+        return -ENOSPC;
+
+    // The n lowest-numbered free blocks, starting at block 1.
+    uint32_t n = qfst_blocks_needed(fs, size);
+    if (n >= fs->sb.total_blocks)       /* block 0 is never available */
+        return -ENOSPC;
+
+    uint16_t *blocks = malloc((n ? n : 1) * sizeof(*blocks));
+    if (blocks == NULL)
+        return -ENOMEM;
+
+    uint32_t found = 0;
+    for (uint32_t b = 1; b < fs->sb.total_blocks && found < n; b++) {
+        if (fs->fat[b] == QFST_FAT_FREE)
+            blocks[found++] = (uint16_t)b;
+    }
+    if (found < n) {
+        free(blocks);
+        return -ENOSPC;
+    }
+
+    // 2a. The data, with only the file's bytes in the last block.
+    uint32_t B = fs->sb.bytes_per_block;
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t off = k * B;
+        uint32_t len = (size - off < B) ? size - off : B;
+        rc = qfst_write_block(fs, blocks[k], data + off, len);
+        if (rc < 0) {
+            free(blocks);
+            return rc;
+        }
+    }
+
+    // 2b. The chain, ending in 0xFFFF, then the superblock count. 
+    for (uint32_t k = 0; k < n; k++)
+        fs->fat[blocks[k]] = (k + 1 < n) ? blocks[k + 1] : QFST_FAT_END;
+    fs->sb.available_blocks -= n;
+    fs->dirty = 1;
+    rc = qfst_sync(fs);
+    if (rc < 0) {
+        free(blocks);
+        return rc;
+    }
+
+    // 2c. The directory entry, then the entry count. 
+    memset(&e, 0, sizeof(e));
+    strncpy(e.filename, name, sizeof(e.filename) - 1);
+    e.permissions = permissions;
+    e.owner_id = 0;
+    e.group_id = 0;
+    e.starting_block = n ? blocks[0] : QFST_NO_BLOCK;
+    e.file_size = size;
+    free(blocks);
+
+    rc = qfst_write_entry(fs, slot, &e);
+    if (rc < 0)
+        return rc;
+
+    fs->sb.available_direntries -= 1;
+    fs->dirty = 1;
+
+    // 3. The entry's index.
+    return slot;
 }
 
 /*
@@ -434,9 +517,38 @@ int qfst_add(qfst *fs, const char *name, const uint8_t *data,
 */
 int qfst_delete(qfst *fs, const char *name)
 {
-    (void)fs;
-    (void)name;
-    return -ENOSYS;
+    qfst_direntry e;
+    uint16_t *blocks;
+    uint32_t n;
+
+    // 1. The in-use file (-ENOENT if none).
+    int i = qfst_find(fs, name, &e);
+    if (i < 0)
+        return i;
+
+    // 2. Its chain; a damaged one returns the error, changing nothing.
+    int rc = qfst_chain(fs, &e, &blocks, &n);
+    if (rc < 0)
+        return rc;
+
+    /* 3. 0xE5 over the first byte only, and write the entry first. */
+    e.filename[0] = (char)QFST_ENTRY_DELETED;
+    rc = qfst_write_entry(fs, i, &e);
+    if (rc < 0) {
+        free(blocks);
+        return rc;
+    }
+
+    // 4. Free each block in the FAT; the data blocks are not touched.
+    for (uint32_t k = 0; k < n; k++)
+        fs->fat[blocks[k]] = QFST_FAT_FREE;
+    free(blocks);
+
+    // 5. Update the counts and mark the FAT/superblock for write-back.
+    fs->sb.available_blocks += n;
+    fs->sb.available_direntries += 1;
+    fs->dirty = 1;
+    return 0;
 }
 
 /*
