@@ -64,26 +64,39 @@ int main(int argc, char *argv[])
     memcpy(label, fs.sb.label, sizeof(fs.sb.label));
     label[sizeof(fs.sb.label)] = '\0';
 
-    /*
-    ** TODO: print the listing in exactly the format at the top of this
-    ** file (and in the handout).
-    **   1. Eight superblock lines, each label padded to 24 columns:
-    **      printf("%-24s%s\n", "Label:", label), and so on; Block size
-    **      ends in " bytes". Print the values stored in fs.sb.
-    **   2. A blank line, the heading "Name  Size  Start" printed with
-    **      "%-22s %10s %6s\n", then print_row() for every IN-USE entry
-    **      (qfst_read_entry, qfst_entry_in_use), in table order.
-    **   3. Only if some entry's first byte is QFST_ENTRY_DELETED: a blank
-    **      line, the heading "Deleted  Size  Start", and print_row() for
-    **      each deleted entry, in table order.
-    **   Set rc to a negative errno if a read fails.
-    */
-    (void)label;
-    (void)print_row;
-    fprintf(stderr, "list_information: the listing is not implemented "
-            "yet\n");
-    qfst_close(&fs);
-    return 1;
+    printf("%-24s%s\n", "Label:", label);
+    printf("%-24s%u\n", "Version:", fs.sb.version);
+    printf("%-24s%u bytes\n", "Block size:", fs.sb.bytes_per_block);
+    printf("%-24s%u\n", "Total blocks:", fs.sb.total_blocks);
+    printf("%-24s%u\n", "FAT blocks:", fs.sb.fat_blocks);
+    printf("%-24s%u\n", "Free blocks:", fs.sb.available_blocks);
+    printf("%-24s%u\n", "Directory entries:", fs.sb.total_direntries);
+    printf("%-24s%u\n", "Free directory entries:",
+           fs.sb.available_direntries);
+
+    qfst_direntry e;
+    int deleted = 0;
+    printf("\n%-22s %10s %6s\n", "Name", "Size", "Start");
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        rc = qfst_read_entry(&fs, i, &e);
+        if (rc < 0)
+            break;
+        if (qfst_entry_in_use(&e))
+            print_row(&e);
+        else if ((unsigned char)e.filename[0] == QFST_ENTRY_DELETED)
+            deleted++;
+    }
+
+    if (rc == 0 && deleted > 0) {
+        printf("\n%-22s %10s %6s\n", "Deleted", "Size", "Start");
+        for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+            rc = qfst_read_entry(&fs, i, &e);
+            if (rc < 0)
+                break;
+            if ((unsigned char)e.filename[0] == QFST_ENTRY_DELETED)
+                print_row(&e);
+        }
+    }
 
     if (rc < 0)
         fprintf(stderr, "Error: %s: %s\n", argv[1], qfst_strerror(rc));
