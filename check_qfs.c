@@ -1,7 +1,9 @@
 /*
 ** check_qfs.c -- Check a QFS-T image for consistency (like fsck)
 **
-** CSC310 Operating Systems -- QFS-T starter code
+** CSC310 Operating Systems -- Final Project: QFS-T (QFS version 2)
+** Authors: Adam Parks, Andrew Ozimek, Abner Garza
+** Date:    December 8, 2026
 **
 ** Usage:   ./check_qfs <image>
 **
@@ -20,10 +22,12 @@
 ** The last line is "No problems found" or "<n> problem(s) found".
 ** Exit status: 0 = consistent, 1 = problems found, 2 = couldn't check.
 **
-** PROVIDED: reading the superblock, FAT, and directory yourself (not
-** through qfst_open, which refuses damaged images), choosing a usable
-** geometry, report(), the owner[] array, the summary line, and the exit
-** status. YOURS: the five TODO sections, one per group of checks.
+** The checks run in five groups, in this order: SUPERBLOCK, FAT,
+** DIRECTORY, CHAIN/CROSSLINK, and LOST/COUNT. One fault can cause several
+** kinds of problem (a single wrong FAT entry can cross-link two files,
+** lengthen a chain, and lose a block), and each is reported under its own
+** tag. Every block number read from the image is range-checked before it
+** is used as an array index, so a damaged image can't crash the checker.
 **
 ** check_qfs never changes the image: it opens it read-only. It also can't
 ** use qfst_open() from the library, because qfst_open() refuses images
@@ -93,11 +97,30 @@ int main(int argc, char *argv[])
 
     uint16_t eB, eF, eN;                   /* expected from the size */
     int geom_ok = (qfst_geometry(size, &eB, &eF, &eN) == 0);
+
     /*
-    ** TODO (SUPERBLOCK): if !geom_ok, report that the size isn't a legal
-    ** QFS-T size; otherwise compare bytes_per_block, fat_blocks, and
-    ** total_blocks with eB, eF, and eN. Also check total_direntries.
+    ** SUPERBLOCK: the geometry fields must be exactly what the spec's
+    ** formulas give for this image size, since every program computes
+    ** the data offset from them. If the size itself is illegal there is
+    ** nothing to compare against, so that is the one problem reported.
     */
+    if (!geom_ok) {
+        report("SUPERBLOCK", "the image is %ld bytes, which is not a legal "
+               "QFS-T size", size);
+    } else {
+        if (sb.bytes_per_block != eB)
+            report("SUPERBLOCK", "bytes_per_block is %u, but an image of "
+                   "%ld bytes needs %u", sb.bytes_per_block, size, eB);
+        if (sb.fat_blocks != eF)
+            report("SUPERBLOCK", "fat_blocks is %u, but an image of %ld "
+                   "bytes needs %u", sb.fat_blocks, size, eF);
+        if (sb.total_blocks != eN)
+            report("SUPERBLOCK", "total_blocks is %u, but an image of %ld "
+                   "bytes has %u", sb.total_blocks, size, eN);
+    }
+    if (sb.total_direntries != QFST_NUM_ENTRIES)
+        report("SUPERBLOCK", "total_direntries is %u, not %d",
+               sb.total_direntries, QFST_NUM_ENTRIES);
 
     /*
     ** Decide which geometry to check the rest with. Use the superblock's
@@ -133,11 +156,30 @@ int main(int argc, char *argv[])
     }
 
     /*
-    ** TODO (FAT): entry 0 must be QFST_FAT_RESERVED; entries 1 .. N-1
-    ** must be 0x0000, 0xFFFF, or a valid block (valid_block); entries
-    ** N .. fat_entries-1 must all be 0.
+    ** FAT: entry 0 marks the reserved block 0. Entries 1 .. N-1 may be
+    ** free, end of chain, or a real next block; anything else (0xFFFE, or
+    ** a number >= N) is a bad pointer. Entries past N describe no block,
+    ** so they must be 0. Bad entries past N are counted and reported once
+    ** so a trashed tail of the FAT doesn't print hundreds of lines.
     */
-    (void)fat_entries;
+    if (fat[0] != QFST_FAT_RESERVED)
+        report("FAT", "entry 0 is 0x%04X, not 0xFFFE (block 0 is reserved)",
+               fat[0]);
+    for (uint32_t b = 1; b < N; b++) {
+        uint16_t v = fat[b];
+        if (v != QFST_FAT_FREE && v != QFST_FAT_END && !valid_block(v, N))
+            report("FAT", "entry %u holds 0x%04X, which is not a valid "
+                   "block number (bad pointer)", b, v);
+    }
+    uint32_t tail_bad = 0, first_bad = 0;
+    for (uint32_t b = N; b < fat_entries; b++) {
+        if (fat[b] != 0 && tail_bad++ == 0)
+            first_bad = b;
+    }
+    if (tail_bad > 0)
+        report("FAT", "%u entr%s past the last block (from entry %u) %s not "
+               "0", tail_bad, tail_bad == 1 ? "y" : "ies", first_bad,
+               tail_bad == 1 ? "is" : "are");
 
     /* ---------------- 6. Directory names ---------------- */
     qfst_direntry dir[QFST_NUM_ENTRIES];
@@ -158,21 +200,43 @@ int main(int argc, char *argv[])
         in_use[i] = 0;
         if (first == QFST_ENTRY_UNUSED) {
             free_entries++;
-            /* TODO (DIRECTORY): is the whole entry 0? */
+            /* A never-used entry must be all 32 bytes zero. */
+            static const qfst_direntry zero;
+            if (memcmp(e, &zero, sizeof(zero)) != 0)
+                report("DIRECTORY", "entry %d is marked never used but is "
+                       "not all zeros", i);
             continue;
         }
         if (first == QFST_ENTRY_DELETED) {
+            /* Deleted entries are only checked by their first byte. */
             free_entries++;
             continue;
         }
         in_use[i] = 1;
 
         /*
-        ** TODO (DIRECTORY): report an invalid name (no NUL in the 23
-        ** bytes, or !qfst_name_valid) and a name equal to an earlier
-        ** in-use entry's. (Above, also report a never-used entry that
-        ** isn't all zeros.)
+        ** The name must end with a NUL inside its 23 bytes (otherwise it
+        ** isn't a C string and can't be validated) and follow the naming
+        ** rules. Names are compared with strncmp bounded by the field size
+        ** so a name without a NUL can't make us read past the entry.
         */
+        if (memchr(e->filename, '\0', sizeof(e->filename)) == NULL) {
+            report("DIRECTORY", "entry %d: its name has no terminating NUL",
+                   i);
+        } else if (!qfst_name_valid(e->filename)) {
+            report("DIRECTORY", "entry %d: \"%s\" is not a valid name", i,
+                   e->filename);
+        }
+        for (int j = 0; j < i; j++) {
+            if (in_use[j] && strncmp(dir[j].filename, e->filename,
+                                     sizeof(e->filename)) == 0) {
+                char name[24];
+                qfst_entry_name(e, name);
+                report("DIRECTORY", "entries %d and %d both use the name "
+                       "\"%s\"", j, i, name);
+                break;                  /* one report per duplicate entry */
+            }
+        }
     }
 
     /* ---------------- 3 and 4. Chains and ownership ---------------- */
@@ -182,8 +246,18 @@ int main(int argc, char *argv[])
     ** different owner is cross-linked.
     */
     int *owner = malloc(N * sizeof(int));
-    if (owner == NULL) {
+    /*
+    ** seen[b] == i + 1 means entry i's walk has already visited block b.
+    ** It is separate from owner[] because a chain that runs into another
+    ** file's blocks keeps going (cross-link) and could otherwise circle
+    ** forever inside that file's loop without ever revisiting a block
+    ** that it owns itself.
+    */
+    int *seen = calloc(N, sizeof(int));
+    if (owner == NULL || seen == NULL) {
         perror("malloc");
+        free(owner);
+        free(seen);
         free(fat);
         fclose(fp);
         return 2;
@@ -192,33 +266,111 @@ int main(int argc, char *argv[])
         owner[b] = -1;
 
     /*
-    ** TODO (CHAIN, CROSSLINK): for each in-use entry i, with
-    ** n = ceil(file_size / B):
-    **   - n == 0: its starting block must be 0xFFFF.
-    **   - otherwise walk exactly n steps from starting_block, stopping at
-    **     the first problem: a block that isn't valid, a free block, or
-    **     one already owned by i (a loop) -> CHAIN; a block owned by
-    **     another entry -> CROSSLINK (keep walking); 0xFFFF before step n,
-    **     or no 0xFFFF at step n -> CHAIN. Set owner[b] = i as you go.
+    ** CHAIN and CROSSLINK: walk each in-use file's chain for exactly the
+    ** n = ceil(file_size / B) blocks its size needs. Every block number is
+    ** checked before it is used as an index, and the walk stops at the
+    ** first chain problem, since past that point the "chain" is garbage.
+    ** A block another file already owns is a cross-link; that is reported
+    ** but the walk continues, so the rest of this chain is still checked.
     */
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        if (!in_use[i])
+            continue;
+        const qfst_direntry *e = &dir[i];
+        char name[24];
+        qfst_entry_name(e, name);
+        uint32_t n = (e->file_size + B - 1) / B;
+
+        if (n == 0) {
+            if (e->starting_block != QFST_NO_BLOCK)
+                report("CHAIN", "%s: it is empty, but its starting block is "
+                       "%u, not 0xFFFF", name, e->starting_block);
+            continue;
+        }
+
+        uint32_t b = e->starting_block;
+        for (uint32_t k = 0; k < n; k++) {
+            if (!valid_block(b, N)) {
+                if (k > 0 && b == QFST_FAT_END)
+                    report("CHAIN", "%s: its chain ends after %u block(s), "
+                           "but its size needs %u", name, k, n);
+                else if (k == 0)
+                    report("CHAIN", "%s: its starting block %u is not a "
+                           "valid block", name, b);
+                else
+                    report("CHAIN", "%s: block %u of its chain is %u, not a "
+                           "valid block", name, k + 1, b);
+                break;
+            }
+            if (fat[b] == QFST_FAT_FREE) {
+                report("CHAIN", "%s: its chain reaches block %u, which the "
+                       "FAT marks free", name, b);
+                break;
+            }
+            if (seen[b] == i + 1) {
+                report("CHAIN", "%s: its chain loops back to block %u", name,
+                       b);
+                break;
+            }
+            seen[b] = i + 1;
+
+            if (owner[b] == -1) {
+                owner[b] = i;
+            } else if (owner[b] != i) {
+                char other[24];
+                qfst_entry_name(&dir[owner[b]], other);
+                report("CROSSLINK", "%s and %s both use block %u", other,
+                       name, b);
+            }
+
+            if (k + 1 == n) {
+                /* The last block the size needs must end the chain. */
+                if (fat[b] != QFST_FAT_END)
+                    report("CHAIN", "%s: its chain continues past the %u "
+                           "block(s) its size needs", name, n);
+            } else {
+                b = fat[b];
+            }
+        }
+    }
 
     /*
-    ** TODO (LOST, COUNT): count the free blocks (FAT entry 0) among 1 ..
-    ** N-1, and the in-use blocks whose owner is still -1 (LOST: report
-    ** once, with the count). Then compare available_blocks with the free
-    ** blocks and available_direntries with free_entries (COUNT).
+    ** LOST and COUNT: a block with a nonzero FAT entry that no chain
+    ** reached is lost (in use, but in no file). Lost blocks are reported
+    ** in one line with the count and the first few block numbers. Then
+    ** the superblock's free counts must match what is actually free.
     */
-    (void)in_use;            /* remove these (void) lines once you use them */
-    (void)free_entries;
-    (void)valid_block;
-    (void)report;
-    fprintf(stderr, "check_qfs: some checks are still TODOs\n");
+    uint32_t free_blocks = 0, lost = 0;
+    char lost_list[64] = "";
+    size_t used = 0;
+    for (uint32_t b = 1; b < N; b++) {
+        if (fat[b] == QFST_FAT_FREE) {
+            free_blocks++;
+        } else if (owner[b] == -1) {
+            lost++;
+            if (lost <= 5)
+                used += snprintf(lost_list + used, sizeof(lost_list) - used,
+                                 "%s%u", lost > 1 ? " " : "", b);
+            else if (lost == 6)
+                snprintf(lost_list + used, sizeof(lost_list) - used, " ...");
+        }
+    }
+    if (lost > 0)
+        report("LOST", "%u block(s) are in use but belong to no file (%s)",
+               lost, lost_list);
+    if (sb.available_blocks != free_blocks)
+        report("COUNT", "available_blocks is %u, but %u blocks are free",
+               sb.available_blocks, free_blocks);
+    if (sb.available_direntries != free_entries)
+        report("COUNT", "available_direntries is %u, but %u entries are "
+               "free", sb.available_direntries, free_entries);
 
     if (problems == 0)
         printf("No problems found\n");
     else
         printf("%d problem(s) found\n", problems);
 
+    free(seen);
     free(owner);
     free(fat);
     fclose(fp);
