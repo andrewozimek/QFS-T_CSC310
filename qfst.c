@@ -454,9 +454,78 @@ int qfst_delete(qfst *fs, const char *name)
 **    available_direntries. Return the entry's index.
 ** 5. Otherwise return -EBUSY if some entry matched, else -ENOENT.
 */
+/* A deleted file is assumed to have used consecutive blocks. */
+static int blocks_are_free(const qfst *fs, const qfst_direntry *e)
+{
+    uint32_t n = qfst_blocks_needed(fs, e->file_size);
+    uint32_t s = e->starting_block;
+
+    if (n == 0)
+        return 1;
+    if (s < 1 || s >= fs->sb.total_blocks || n > fs->sb.total_blocks - s)
+        return 0;
+    for (uint32_t b = s; b < s + n; b++) {
+        if (fs->fat[b] != QFST_FAT_FREE)
+            return 0;
+    }
+    return 1;
+}
+
+/* Rebuild the chain, then bring back entry i. */
+static int restore_entry(qfst *fs, int i, qfst_direntry *e, char first)
+{
+    uint32_t n = qfst_blocks_needed(fs, e->file_size);
+    uint32_t s = e->starting_block;
+
+    /* FAT first, so the file never points at free blocks. */
+    for (uint32_t k = 0; k < n; k++)
+        fs->fat[s + k] = (k + 1 < n) ? (uint16_t)(s + k + 1) : QFST_FAT_END;
+    fs->sb.available_blocks -= n;
+    fs->dirty = 1;
+    int rc = qfst_sync(fs);
+    if (rc < 0)
+        return rc;
+
+    e->filename[0] = first;
+    rc = qfst_write_entry(fs, i, e);
+    if (rc < 0)
+        return rc;
+
+    fs->sb.available_direntries -= 1;
+    fs->dirty = 1;
+    return i;
+}
+
 int qfst_undelete(qfst *fs, const char *name)
 {
-    (void)fs;
-    (void)name;
-    return -ENOSYS;
+    if (!qfst_name_valid(name))
+        return -EINVAL;
+
+    qfst_direntry e;
+    int rc = qfst_find(fs, name, &e);
+    if (rc >= 0)
+        return -EEXIST;
+    if (rc != -ENOENT)
+        return rc;
+
+    size_t len = strlen(name);
+    int matched = 0;
+
+    for (int i = 0; i < QFST_NUM_ENTRIES; i++) {
+        rc = qfst_read_entry(fs, i, &e);
+        if (rc < 0)
+            return rc;
+
+        /* The first character was overwritten, so compare the rest. */
+        if ((unsigned char)e.filename[0] != QFST_ENTRY_DELETED ||
+            strnlen(e.filename, sizeof(e.filename)) != len ||
+            memcmp(e.filename + 1, name + 1, len - 1) != 0)
+            continue;
+
+        matched = 1;
+        if (blocks_are_free(fs, &e))
+            return restore_entry(fs, i, &e, name[0]);
+    }
+
+    return matched ? -EBUSY : -ENOENT;
 }
