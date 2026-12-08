@@ -1,16 +1,19 @@
 /*
 ** qfst.c -- The QFS-T core library
 **
-** CSC310 Operating Systems -- QFS-T (QFS version 2) starter code
+** CSC310 Operating Systems -- Final Project: QFS-T (QFS version 2)
+** Authors: Adam Parks, Andrew Ozimek, Abner Garza
+** Date:    December 8, 2026
 **
 ** See qfst.h for what each function does. The comments here explain how.
 **
-** PART 1 (provided, complete): geometry, names, opening and closing an
-** image, loading and writing back the FAT, reading and writing directory
-** entries and blocks, and finding a file by name.
+** PART 1 (provided with the starter code): geometry, names, opening
+** and closing an image, loading and writing back the FAT, reading and
+** writing directory entries and blocks, and finding a file by name.
 **
-** PART 2 (yours): the five functions at the end of this file, marked
-** TODO. Each comment says what the function must do and which spec
+** PART 2 (written by our group): the five functions at the end of this
+** file -- qfst_chain, qfst_read_data, qfst_add, qfst_delete, and
+** qfst_undelete. Each comment says what the function does and which spec
 ** section defines it.
 ** Section names in comments ("spec, Undelete") refer to the QFS-T
 ** specification.
@@ -285,12 +288,11 @@ int qfst_write_block(qfst *fs, uint16_t b, const uint8_t *buf, uint32_t len)
 }
 
 /* ================================================================== */
-/* PART 2: YOUR WORK                                                   */
+/* PART 2: CHAINS, ADD, DELETE, AND UNDELETE                          */
 /* ================================================================== */
 /*
-** Write these five functions. read_file, write_file, delete_file, and
-** undelete_file already call them, so each program starts working as soon
-** as the function it needs is done. Useful pieces from Part 1:
+** These five functions do the work behind read_file, write_file,
+** delete_file, and undelete_file. They use these pieces from Part 1:
 **   fs->fat[b]                 the FAT entry of block b (in memory)
 **   fs->sb                     the superblock (in memory)
 **   fs->dirty = 1              "the FAT or superblock changed": qfst_sync
@@ -303,7 +305,7 @@ int qfst_write_block(qfst *fs, uint16_t b, const uint8_t *buf, uint32_t len)
 */
 
 /*
-** TODO: qfst_chain (spec "Storing a File"; used by read_file and
+** \1 (spec "Storing a File"; used by read_file and
 ** delete_file, and the model for check_qfs).
 ** Starting at e->starting_block, follow the FAT for exactly
 ** n = ceil(file_size / B) blocks and store their numbers in a malloc'd
@@ -354,7 +356,7 @@ int qfst_chain(qfst *fs, const qfst_direntry *e, uint16_t **blocks,
 }
 
 /*
-** TODO: qfst_read_data (used by read_file, and by a FUSE read).
+** \1 (used by read_file, and by a FUSE read).
 ** Copy up to `size` bytes of the file, starting `offset` bytes in, into
 ** buf; return how many were copied (0 at or past the end of the file).
 ** Byte pos of the file is byte pos % B of block chain[pos / B]. Never
@@ -399,7 +401,7 @@ long qfst_read_data(qfst *fs, const qfst_direntry *e, uint32_t offset,
 }
 
 /*
-** TODO: qfst_add (spec "Operations: Add a file"; used by write_file).
+** \1 (spec "Operations: Add a file"; used by write_file).
 ** 1. Check everything first, changing nothing: the name is valid
 **    (-EINVAL), not already in use (-EEXIST); there is a never-used
 **    entry, or else a deleted one (-ENOSPC); and there are n free
@@ -507,7 +509,7 @@ int qfst_add(qfst *fs, const char *name, const uint8_t *data,
 }
 
 /*
-** TODO: qfst_delete (spec "Operations: Delete a file"; used by
+** \1 (spec "Operations: Delete a file"; used by
 ** delete_file).
 ** Find the in-use file (-ENOENT if none) and get its chain (return the
 ** error if it's damaged, changing nothing). Write 0xE5 over the FIRST
@@ -552,7 +554,7 @@ int qfst_delete(qfst *fs, const char *name)
 }
 
 /*
-** TODO: qfst_undelete (spec "Undelete"; used by undelete_file).
+** \1 (spec "Undelete"; used by undelete_file).
 ** 1. -EINVAL if the name isn't valid; -EEXIST if it's in use.
 ** 2. In table order, look at deleted entries (first byte 0xE5) whose
 **    name is the same length as `name` and matches it after the first

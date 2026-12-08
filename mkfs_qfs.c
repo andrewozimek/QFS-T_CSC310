@@ -1,7 +1,9 @@
 /*
 ** mkfs_qfs.c -- Format a disk image as a QFS-T (version 2) file system
 **
-** CSC310 Operating Systems -- QFS-T starter code
+** CSC310 Operating Systems -- Final Project: QFS-T (QFS version 2)
+** Authors: Adam Parks, Andrew Ozimek, Abner Garza
+** Date:    December 8, 2026
 **
 ** Usage:   ./mkfs_qfs <image> [<label>]
 **
@@ -22,7 +24,7 @@
 ** Changes from the version 1 mkfs_qfs: the FAT size and block count come
 ** from qfst_geometry() (provided), the superblock has version 2 and
 ** fat_blocks, and step 3 writes the FAT instead of a flag byte in every
-** block. Steps 1-3 are the TODO below.
+** block.
 */
 
 #include <errno.h>

@@ -1,7 +1,9 @@
 /*
 ** list_information.c -- Print a QFS-T image's superblock and directory
 **
-** CSC310 Operating Systems -- QFS-T starter code
+** CSC310 Operating Systems -- Final Project: QFS-T (QFS version 2)
+** Authors: Adam Parks, Andrew Ozimek, Abner Garza
+** Date:    December 8, 2026
 **
 ** Usage:   ./list_information <image>
 **

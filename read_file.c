@@ -1,10 +1,12 @@
 /*
 ** read_file.c -- Copy a file out of a QFS-T image
 **
-** CSC310 Operating Systems -- QFS-T starter code
+** CSC310 Operating Systems -- Final Project: QFS-T (QFS version 2)
+** Authors: Adam Parks, Andrew Ozimek, Abner Garza
+** Date:    December 8, 2026
 **
-** PROVIDED, COMPLETE. This program only handles the command line;
-** the work is in qfst.c (see the TODO it calls).
+** This program only handles the command line; the file-system
+** work is done by the qfst.c library function it calls.
 **
 ** Usage:   ./read_file <image> <stored_name> <local_name>
 **
